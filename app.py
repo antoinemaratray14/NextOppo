@@ -426,7 +426,7 @@ if not st.session_state.logs and not st.session_state.running:
     cols = st.columns(3)
     cards = [
         ("01", "Configure",
-         "Enter your StatsBomb credentials and team names <strong>exactly as they appear in StatsBomb IQ</strong>. Set Competition and Season IDs."),
+         "Enter your StatsBomb Data credentials and team names <strong>exactly as they appear in the platform</strong>. Set Competition and Season IDs."),
         ("02", "Generate",
          "Click Generate. The report fetches live data, renders all 16 chart types, and assembles a <strong>21-slide PPTX</strong>."),
         ("03", "Download",
