@@ -7,6 +7,15 @@ Usage:
 
 Edit the CONFIG block below, then run. Output lands in OUTPUT_DIR.
 """
+#!/usr/bin/env python3
+"""
+generate_nor.py — Next Opposition Report, complete single-file generator.
+
+Usage:
+    python generate_nor.py
+
+Edit the CONFIG block below, then run. Output lands in OUTPUT_DIR.
+"""
 
 # ══════════════════════════════════════════════════════════════════════════════
 # AUTO-INSTALL — ensures all dependencies are present before anything else runs
@@ -327,8 +336,16 @@ def _unpack_locs(ev):
 
     ev["x"]  = _extract("location", 0)
     ev["y"]  = _extract("location", 1)
+    # pass_end_location for passes; carry_end_location for carries
+    # Use whichever is present per row
     ev["ex"] = _extract("pass_end_location", 0)
     ev["ey"] = _extract("pass_end_location", 1)
+
+    # Fill nulls from carry_end_location
+    carry_ex = _extract("carry_end_location", 0)
+    carry_ey = _extract("carry_end_location", 1)
+    ev["ex"] = ev["ex"].fillna(carry_ex)
+    ev["ey"] = ev["ey"].fillna(carry_ey)
     return ev
 
 def _col(ev, *candidates):
