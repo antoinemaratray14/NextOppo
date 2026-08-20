@@ -188,9 +188,12 @@ STEPS = [
 
 STEP_TRIGGERS = {
     "step 1":           "Fetching data",
+    "fixtures]":        "Fetching data",
     "fetch_all_season": "Season matches",
+    "season data]":     "Season matches",
     "fetch] pss":       "Season stats",
     "fetch] tss":       "Season stats",
+    "data coverage":    "Fetching data",
     "[pass network":    "Pass networks",
     "pass network":     "Pass networks",
     "[style radar":     "Style radar",
@@ -220,6 +223,9 @@ STEP_TRIGGERS = {
     "hops":             "HOPS",
     "step 3":           "Assembling PPTX",
     "assembling":       "Assembling PPTX",
+    "synthetic pass":   "Fetching data",   # live fix diagnostic
+    "cache stale":      "Fetching data",
+    "cache empty":      "Fetching data",
 }
 
 def _infer_step(line):
@@ -231,7 +237,8 @@ def _infer_step(line):
 
 def _line_class(line):
     ll = line.lower()
-    if any(x in ll for x in ["error","traceback","warning"]): return "l-err"
+    if any(x in ll for x in ["error","traceback"]): return "l-err"
+    if "warning" in ll or "!! no" in ll: return "l-warn"
     if "→" in line or "✓" in line or "saved" in line:         return "l-ok"
     if any(x in ll for x in ["[fetch]","[cache]","season"]):  return "l-info"
     if any(x in ll for x in ["step","==="]):                   return "l-warn"
@@ -255,14 +262,24 @@ def _worker(cfg, q):
 
     try:
         # Always re-import so globals reset cleanly between runs
-        if "generate_nor" in sys.modules:
-            del sys.modules["generate_nor"]
+        # Remove both old and new module names from cache
+        for _mod in ["generate_nor", "NextOppo_Report"]:
+            if _mod in sys.modules:
+                del sys.modules[_mod]
 
         here = os.path.dirname(os.path.abspath(__file__))
         if here not in sys.path:
             sys.path.insert(0, here)
 
-        import generate_nor as gnr
+        # Import whichever filename is present
+        import importlib, importlib.util
+        for _name in ["NextOppo_Report", "generate_nor"]:
+            _spec = importlib.util.find_spec(_name)
+            if _spec:
+                gnr = importlib.import_module(_name)
+                break
+        else:
+            raise ImportError("Could not find NextOppo_Report.py or generate_nor.py in the same folder as app.py")
 
         # Set output dir to a fresh temp folder so runs don't collide
         run_dir = tempfile.mkdtemp(prefix="nor_run_")
