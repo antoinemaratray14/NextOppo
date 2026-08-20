@@ -7,15 +7,6 @@ Usage:
 
 Edit the CONFIG block below, then run. Output lands in OUTPUT_DIR.
 """
-#!/usr/bin/env python3
-"""
-generate_nor.py — Next Opposition Report, complete single-file generator.
-
-Usage:
-    python generate_nor.py
-
-Edit the CONFIG block below, then run. Output lands in OUTPUT_DIR.
-"""
 
 # ══════════════════════════════════════════════════════════════════════════════
 # AUTO-INSTALL — ensures all dependencies are present before anything else runs
@@ -295,14 +286,23 @@ def fetch_team_season_stats():
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _safe_team_events(all_match_data, team=None):
-    """Concat events from all matches. Returns empty DataFrame gracefully if fetch failed."""
+    """Concat events from all matches. Returns empty DataFrame gracefully if fetch failed.
+    Handles both 'team' (sb.events default) and 'team_name' (json_normalize) column names.
+    """
     frames = []
     for md in all_match_data:
         ev = md["events"]
         if ev is None or not isinstance(ev, pd.DataFrame) or ev.empty:
             continue
-        if "team" not in ev.columns:
+        # Accept either 'team' or 'team_name' column
+        tcol = "team" if "team" in ev.columns else "team_name" if "team_name" in ev.columns else None
+        if tcol is None:
+            print(f"  WARNING: events for match {md.get('match_id')} have no team column. "
+                  f"Available: {list(ev.columns[:8])}")
             continue
+        # Normalise: rename team_name → team so downstream code always sees "team"
+        if tcol == "team_name":
+            ev = ev.rename(columns={"team_name": "team"})
         if team:
             ev = ev[ev["team"] == team]
         frames.append(ev)
@@ -353,9 +353,7 @@ def _col(ev, *candidates):
     for c in candidates:
         if c in ev.columns:
             return c
-    raise KeyError(
-        f"None of {candidates} found. Available: {list(ev.columns[:20])}"
-    )
+    return None
 
 # json_normalize (fmt='dict') produces type_name / team_name / player_name.
 # Direct sb.events() DataFrame uses type / team / player.
@@ -367,6 +365,12 @@ def _pos(ev):    return _col(ev, "position_name",       "position")
 def _ptype(ev):  return _col(ev, "pass_type_name",      "pass_type")
 def _pout(ev):   return _col(ev, "pass_outcome_name",   "pass_outcome")
 def _sout(ev):   return _col(ev, "shot_outcome_name",   "shot_outcome")
+
+
+def _is_corner_location(df):
+    """Spatial corner detection for provisional data lacking pass_type.
+    StatsBomb corners start within 1 unit of corner flags: x>=119 or x<=1, y<=1 or y>=79."""
+    return ((df["x"] >= 119) | (df["x"] <= 1)) & ((df["y"] <= 1) | (df["y"] >= 79))
 
 def _hpitch():
     return Pitch(pitch_type="statsbomb", pitch_color=PITCH_BG,
@@ -497,7 +501,7 @@ def plot_pass_network(md):
     player_jersey_mapping = _build_player_jersey_map(lineups)
 
     # Guard: if events is empty (fetch failed), draw blank pitch
-    if events.empty or "team" not in events.columns:
+    if events.empty or ("team" not in events.columns and "team_name" not in events.columns):
         pitch = VerticalPitch(pitch_type="statsbomb", pitch_color=PITCH_BG,
                               line_color=PITCH_LINE, linewidth=1.2)
         fig, ax = pitch.draw(figsize=(4.0, 6.0))
@@ -586,6 +590,13 @@ def plot_style_radar(tss):
 
     # Build percentile ranks
     col = "team_name" if "team_name" in tss.columns else "team"
+    # Diagnostic: warn about missing radar metric columns
+    missing_cols = [m[0] for m in RADAR_METRICS if m[0] not in tss.columns]
+    if missing_cols:
+        print(f"  Radar: {len(missing_cols)} metric(s) not in TSS: {missing_cols}")
+        tss_radar_like = [c for c in tss.columns if any(k in c for k in ["possession","ppda","press","prog","xg","pace","cross","gk","def"])]
+        if tss_radar_like:
+            print(f"  TSS cols available: {tss_radar_like[:12]}")
     all_vals = {m[0]: tss[m[0]].dropna().tolist() for m in RADAR_METRICS if m[0] in tss.columns}
     radar, raw = {}, {}
     for team in [OPP_TEAM, HOME_TEAM]:
@@ -662,8 +673,12 @@ def plot_gk_distribution(all_match_data):
     if all_ev.empty: return ["",""]  # no data
     all_ev = _unpack_locs(all_ev.copy())
     gk = all_ev[all_ev[_type(all_ev)]=="Pass"].copy()
-    if "position_name" in gk.columns or "position" in gk.columns:
-        gk = gk[gk[_pos(gk)].astype(str).str.contains("Goalkeeper", na=False)]
+    _pc = _pos(gk)
+    if _pc:
+        _gk_filt = gk[gk[_pc].astype(str).str.contains("Goalkeeper", na=False)]
+        if not _gk_filt.empty:
+            gk = _gk_filt
+        # else: position col exists but no GK tagged — keep all passes
 
     def make_panel(df, fname):
         df = df.dropna(subset=["x","y","ex","ey"])
@@ -682,10 +697,18 @@ def plot_gk_distribution(all_match_data):
                         ax=ax, color="#e09f3e", lw=1.5, comet=True, alpha=0.75, zorder=3)
         return _save_v(fig, fname)
 
-    if "pass_type_name" in gk.columns or "pass_type" in gk.columns:
-        gk_type = gk.get("pass_type", pd.Series(dtype=str))
-        goal_kicks = gk[gk[_ptype(gk)].astype(str).str.contains("Goal Kick", na=False)]
-        open_play  = gk[~gk[_ptype(gk)].astype(str).str.contains("Goal Kick", na=False)]
+    _ptc = _ptype(gk)
+    if _ptc:
+        goal_kicks = gk[gk[_ptc].astype(str).str.contains("Goal Kick", na=False)]
+        open_play  = gk[~gk[_ptc].astype(str).str.contains("Goal Kick", na=False)]
+        # Fallback: if pass_type exists but nothing tagged Goal Kick, use x position
+        if goal_kicks.empty and "x" in gk.columns:
+            goal_kicks = gk[gk["x"] <= 6]
+            open_play  = gk[gk["x"] > 6]
+    elif "x" in gk.columns:
+        # No pass_type column at all — split by x: goal kicks from 6yd box, rest open play
+        goal_kicks = gk[gk["x"] <= 6]
+        open_play  = gk[gk["x"] > 6]
     else:
         goal_kicks = gk; open_play = gk
 
@@ -714,8 +737,12 @@ def plot_buildup(all_match_data):
     for zone, cfg in BUILD_UP_ZONES.items():
         df = passes.copy()
         # Filter by position
-        if "position_name" in df.columns or "position" in df.columns:
-            df = df[df[_pos(df)].isin(cfg["positions"])]
+        _pc2 = _pos(df)
+        if _pc2:
+            _df_pos = df[df[_pc2].isin(cfg["positions"])]
+            if not _df_pos.empty:
+                df = _df_pos
+            # else: position tagged but none match — keep spatial-only filter
         # Filter by spatial zone (origin of pass)
         df = df[(df["x"]>=cfg["x_min"]) & (df["x"]<=cfg["x_max"]) &
                 (df["y"]>=cfg["y_min"]) & (df["y"]<=cfg["y_max"])]
@@ -751,10 +778,12 @@ def plot_box_entries(all_match_data):
     has_outcome = "pass_outcome_name" in all_ev.columns or "pass_outcome" in all_ev.columns
 
     def _successful(df):
-        """Keep only successful actions: pass_outcome null = completed, carry has no outcome."""
-        if has_outcome and "pass_outcome_name" in df.columns or "pass_outcome" in df.columns:
-            return df[df[_pout(df)].isna()]
-        return df
+        """Keep only successful: pass_outcome null = completed. Safe when col absent."""
+        if df.empty: return df
+        _poc = _pout(df)
+        if _poc:
+            return df[df[_poc].isna()]
+        return df  # no outcome col → treat all as successful
 
     # Successful passes into box
     passes = all_ev[all_ev[tc]=="Pass"].dropna(subset=["x","y","ex","ey"])
@@ -810,11 +839,20 @@ def plot_key_passes(all_match_data):
     passes = all_ev[all_ev[_type(all_ev)]=="Pass"].dropna(subset=["x","y","ex","ey"])
 
     # pass_shot_assist is the correct StatsBomb field for "last pass before shot"
-    kp_col = next((c for c in ["pass_shot_assist","pass_key_pass"] if c in passes.columns), None)
+    kp_col = next((c for c in ["pass_shot_assist","pass_key_pass","pass_goal_assist"] if c in passes.columns), None)
     if kp_col:
         kp = passes[passes[kp_col].fillna(False)==True]
+        if kp.empty:
+            # Column exists but no True values — widen search
+            for alt in ["pass_key_pass","pass_shot_assist","pass_goal_assist"]:
+                if alt in passes.columns and alt != kp_col:
+                    alt_kp = passes[passes[alt].fillna(False)==True]
+                    if not alt_kp.empty:
+                        kp = alt_kp; kp_col = alt; break
     else:
         kp = passes  # fallback: show all passes
+    if kp_col:
+        print(f"  Key passes: using column {kp_col!r}, found {len(kp)} passes")
 
     if kp.empty: return []
 
@@ -857,18 +895,25 @@ def plot_obv_bars(pss):
     if df.empty: return paths
 
     # StatsBomb PSS field name variants (json_normalize produces these)
+    # All known StatsBomb PSS column variants for OBV
     PASS_OBV_CANDIDATES = [
         "player_season_obv_90",
         "player_season_obv_pass_net",
         "player_season_obv_pass",
         "obv_90", "obv_pass_net", "obv_pass",
+        "player_season_obv",
     ]
     DC_OBV_CANDIDATES = [
         "player_season_obv_dribble_carry_90",
         "player_season_obv_dribble_carry_net",
         "player_season_obv_dribble_carry",
         "obv_dribble_carry_90", "obv_dribble_carry_net", "obv_dribble_carry",
+        "player_season_obv_dribble",
     ]
+    # Diagnostic: print available PSS columns if nothing found
+    if not any(c in df.columns for c in PASS_OBV_CANDIDATES + DC_OBV_CANDIDATES):
+        obv_like = [c for c in df.columns if "obv" in c.lower() or "on_ball" in c.lower()]
+        print(f"  OBV: no matching column. Available PSS cols with 'obv': {obv_like or [c for c in df.columns[:15]]}")
     NAME_COL = next((c for c in ["player_name","player"] if c in df.columns), None)
 
     for candidates, label, fname in [
@@ -922,10 +967,14 @@ def plot_xg_bars(pss):
         "player_season_xg_per_90",
         "player_season_xg_90",
         "np_xg_per_90", "xg_per_90",
+        "player_season_npxg_90", "player_season_npxg_per_90",
+        "player_season_np_xg",   # total (fallback)
+        "player_season_xg",
     ]
     col = next((c for c in XG_CANDIDATES if c in df.columns), None)
     if col is None:
-        print(f"  xG: no column found. Available: {[c for c in df.columns if 'xg' in c.lower()]}")
+        xg_like = [c for c in df.columns if "xg" in c.lower() or "goal" in c.lower()]
+        print(f"  xG: no column found. Available cols with 'xg': {xg_like or list(df.columns[:15])}")
         return []
 
     NAME_COL = next((c for c in ["player_name","player"] if c in df.columns), None)
@@ -981,7 +1030,7 @@ def plot_shot_map(all_match_data, team, fname):
         goals_list = []
         for _, s in shots.iterrows():
             xg   = float(s[xg_col]) if xg_col and pd.notna(s[xg_col]) else 0.05
-            goal = str(s.get(sout, s.get("shot_outcome",""))) == "Goal"
+            goal = (str(s[sout]) == "Goal") if (sout and pd.notna(s.get(sout))) else False
             c    = cmap(min(xg/0.5, 1.0))
             if goal:
                 goals_list.append((s["y"], s["x"], c))
@@ -996,7 +1045,7 @@ def plot_shot_map(all_match_data, team, fname):
         # Summary stats
         if xg_col:
             total_xg = shots[xg_col].sum()
-            goals    = (shots[sout].astype(str)=="Goal").sum()
+            goals    = (shots[sout].astype(str)=="Goal").sum() if sout else 0
             ax.text(40, 62, f"{int(goals)}G  |  {shots.shape[0]} shots  |  {total_xg:.2f} xG",
                     ha="center", va="center", fontsize=9, fontweight="bold", color="#333333",
                     path_effects=[pe.withStroke(linewidth=3, foreground="white")])
@@ -1032,14 +1081,14 @@ def plot_shot_map_conceded(all_match_data, fname):
 
     if not shots.empty:
         xg_col = next((c for c in ["shot_statsbomb_xg","shot_xg"] if c in shots.columns), None)
-        sout   = _sout(shots)
+        sout   = _sout(shots)  # may be None for provisional data
         import matplotlib.colors as mc
         cmap   = mc.LinearSegmentedColormap.from_list("xg_cmap", ["#fff3b0","#e09f3e","#9e2a2b"])
 
         goals_list2 = []
         for _, s in shots.iterrows():
             xg   = float(s[xg_col]) if xg_col and pd.notna(s[xg_col]) else 0.05
-            goal = str(s.get(sout, s.get("shot_outcome",""))) == "Goal"
+            goal = (str(s[sout]) == "Goal") if (sout and pd.notna(s.get(sout))) else False
             c    = cmap(min(xg/0.5, 1.0))
             if goal:
                 goals_list2.append((s["y"], s["x"], c))
@@ -1052,7 +1101,7 @@ def plot_shot_map_conceded(all_match_data, fname):
 
         if xg_col:
             total_xg = shots[xg_col].sum()
-            goals    = (shots[sout].astype(str)=="Goal").sum()
+            goals    = (shots[sout].astype(str)=="Goal").sum() if sout else 0
             ax.text(40, 62, f"{int(goals)}G  |  {shots.shape[0]} shots  |  {total_xg:.2f} xG",
                     ha="center", va="center", fontsize=9, fontweight="bold", color="#333333",
                     path_effects=[pe.withStroke(linewidth=3, foreground="white")])
@@ -1115,16 +1164,18 @@ def plot_indirect_fk(all_match_data):
     if all_ev.empty: return ""
     all_ev = _unpack_locs(all_ev.copy())
 
-    has_ptype = "pass_type_name" in all_ev.columns or "pass_type" in all_ev.columns
-    if not has_ptype: return ""
+    _ptc_check = _ptype(all_ev)
+    has_ptype = _ptc_check is not None and all_ev[_ptc_check].notna().any()
+    tc_fk = _type(all_ev)
+    passes_all = all_ev[all_ev[tc_fk]=="Pass"].dropna(subset=["x","y","ex","ey"]) if tc_fk else pd.DataFrame()
 
-    fk = all_ev[
-        (all_ev[_type(all_ev)]=="Pass") &
-        (all_ev[_ptype(all_ev)].astype(str).str.contains("Free Kick", na=False))
-    ].dropna(subset=["x","y","ex","ey"])
+    if has_ptype:
+        fk = passes_all[passes_all[_ptc_check].astype(str).str.contains("Free Kick", na=False)]
+    else:
+        # Provisional data fallback: passes aimed toward box from distance
+        fk = passes_all[(passes_all["x"] <= 90) & (passes_all["ex"] >= 80)] if not passes_all.empty else pd.DataFrame()
 
-    # Filter: only into or towards the box (ex >= 80)
-    fk = fk[fk["ex"] >= 80]
+    fk = fk[fk["ex"] >= 80] if not fk.empty else fk
     if fk.empty: return ""
 
     has_outcome = "pass_outcome_name" in fk.columns or "pass_outcome" in fk.columns
@@ -1151,13 +1202,16 @@ def plot_throw_ins(all_match_data):
     all_ev = _safe_team_events(all_match_data, team=OPP_TEAM)
     if all_ev.empty: return ""
     all_ev = _unpack_locs(all_ev.copy())
-    has_ptype = "pass_type_name" in all_ev.columns or "pass_type" in all_ev.columns
-    if not has_ptype: return ""
+    _ptc_check = _ptype(all_ev)
+    has_ptype = _ptc_check is not None and all_ev[_ptc_check].notna().any()
+    tc_ti = _type(all_ev)
+    passes_ti = all_ev[all_ev[tc_ti]=="Pass"].dropna(subset=["x","y","ex","ey"]) if tc_ti else pd.DataFrame()
 
-    ti = all_ev[
-        (all_ev[_type(all_ev)]=="Pass") &
-        (all_ev[_ptype(all_ev)].astype(str).str.contains("Throw-in", na=False))
-    ].dropna(subset=["x","y","ex","ey"])
+    if has_ptype:
+        ti = passes_ti[passes_ti[_ptc_check].astype(str).str.contains("Throw-in", na=False)]
+    else:
+        # Provisional fallback: passes starting very close to touchlines
+        ti = passes_ti[(passes_ti["y"] < 3) | (passes_ti["y"] > 77)] if not passes_ti.empty else pd.DataFrame()
 
     has_outcome = not ti.empty and ("pass_outcome_name" in ti.columns or "pass_outcome" in ti.columns)
     ok  = ti[ti[_pout(ti)].isna()]  if (has_outcome and not ti.empty) else ti
@@ -1206,10 +1260,16 @@ def plot_corners_attacking(all_match_data):
                 path_effects.Normal()]
 
     # ── corners ───────────────────────────────────────────────────────────
-    has_ptype = "pass_type" in events.columns or "pass_type_name" in events.columns
-    if not has_ptype: return [""]
+    _ptc_ev = _ptype(events)
+    has_ptype = _ptc_ev is not None and events[_ptc_ev].notna().any()
 
-    corners = events[events[_ptype(events)] == "Corner"].copy()
+    if has_ptype:
+        corners = events[events[_ptc_ev] == "Corner"].copy()
+    else:
+        # Provisional data: detect corners spatially (pass from corner-flag location)
+        tc_ev = _type(events)
+        passes_ev = events[events[tc_ev]=="Pass"].dropna(subset=["x","y","ex","ey"]) if tc_ev else pd.DataFrame()
+        corners = passes_ev[_is_corner_location(passes_ev)].copy() if not passes_ev.empty else pd.DataFrame()
     if corners.empty: return [""]
 
     # pass_technique column
@@ -1394,9 +1454,9 @@ def plot_corners_defending(all_match_data):
     ].copy()
     if df.empty: return [""]
 
-    has_out = "pass_outcome" in df.columns or "pass_outcome_name" in df.columns
-    if has_out:
-        df["success"] = (~df[_pout(df)].isna()).astype(int)
+    _poc2 = _pout(df)
+    if _poc2 and df[_poc2].notna().any():
+        df["success"] = (~df[_poc2].isna()).astype(int)
     else:
         df["success"] = 0
 
@@ -1485,7 +1545,7 @@ def plot_hops(pss, all_match_data=None):
     def _draw(team_name, color, fname):
         df = _get(team_name, color)
         if df.empty:
-            print(f"  HOPS: no data for {team_name}")
+            print(f"  HOPS: no data for {team_name} — check PSS has player_season_hops or aerial column")
             return ""
         fig, ax = plt.subplots(figsize=(10, max(8, len(df) * 0.7)))
         fig.patch.set_facecolor(bgcolor)
