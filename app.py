@@ -13,7 +13,7 @@ Run locally:
 
 import streamlit as st
 import os, sys, io, queue, threading, time, traceback, tempfile
- 
+
 # ── Page setup ────────────────────────────────────────────────────────────────
 st.set_page_config(
     page_title="NOR Generator",
@@ -21,7 +21,7 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
- 
+
 # ── Palette (mirrors the report) ─────────────────────────────────────────────
 C = dict(
     red     = "#9e2a2b",
@@ -34,7 +34,7 @@ C = dict(
     muted   = "#777777",
     white   = "#f0f0f0",
 )
- 
+
 st.markdown(f"""
 <style>
   .stApp {{ background:{C['bg']}; color:{C['white']}; }}
@@ -118,35 +118,35 @@ st.markdown(f"""
   header[data-testid="stHeader"] {{ background:transparent; }}
 </style>
 """, unsafe_allow_html=True)
- 
- 
+
+
 # ── Sidebar ───────────────────────────────────────────────────────────────────
 with st.sidebar:
     logo = os.path.join(os.path.dirname(os.path.abspath(__file__)), "hudlstatsbomb_logo.png")
     if os.path.exists(logo):
         st.image(logo, use_container_width=True)
- 
+
     st.markdown(f"<div style='font-size:1.1rem;font-weight:800;color:{C['white']};margin:0.6rem 0 0.1rem'>NOR Generator</div>", unsafe_allow_html=True)
     st.markdown(f"<div style='font-size:0.78rem;color:{C['muted']};margin-bottom:0.5rem'>Next Opposition Report</div>", unsafe_allow_html=True)
- 
+
     # ── Credentials ───────────────────────────────────────────────────────────
     st.markdown("<div class='sec'>StatsBomb Credentials</div>", unsafe_allow_html=True)
     sb_user = st.text_input("Email", placeholder="you@club.com", key="sb_user")
     sb_pass = st.text_input("Password", type="password", key="sb_pass")
- 
+
     # ── Teams ─────────────────────────────────────────────────────────────────
     st.markdown("<div class='sec'>Teams</div>", unsafe_allow_html=True)
     opp_team  = st.text_input("Opposition team", placeholder="e.g. Wisła Płock", key="opp")
     home_team = st.text_input("Your team",        placeholder="e.g. Zagłębie Lubin", key="home")
     st.caption("Must match exact StatsBomb spelling")
- 
+
     # ── Competition ───────────────────────────────────────────────────────────
     st.markdown("<div class='sec'>Competition</div>", unsafe_allow_html=True)
     c1, c2 = st.columns(2)
     with c1: comp_id   = st.number_input("Competition ID", value=38,  step=1, key="cid")
     with c2: season_id = st.number_input("Season ID",      value=317, step=1, key="sid")
     n_matches = st.slider("Last N matches to analyse", 1, 10, 3, key="nm")
- 
+
     # ── Colours ───────────────────────────────────────────────────────────────
     st.markdown("<div class='sec'>Colours</div>", unsafe_allow_html=True)
     c3, c4 = st.columns(2)
@@ -156,27 +156,27 @@ with st.sidebar:
     with c4:
         st.caption("Your team")
         home_color = st.color_picker("_", value="#335c67", key="hc", label_visibility="collapsed")
- 
+
     st.markdown("<div style='height:0.8rem'></div>", unsafe_allow_html=True)
- 
+
     all_filled = all([sb_user, sb_pass, opp_team, home_team])
     if not all_filled:
         st.caption("⚠ Fill in all fields above to enable generation")
- 
+
     run = st.button("⚽  Generate Report", type="primary",
                     disabled=(not all_filled or st.session_state.get("running", False)))
- 
+
     st.markdown(f"<div style='font-size:0.7rem;color:{C['muted']};margin-top:0.6rem'>Events are cached in <code>cache/</code>. Delete it to force a fresh fetch.</div>", unsafe_allow_html=True)
- 
- 
+
+
 # ── Session state init ────────────────────────────────────────────────────────
 for k, v in [("running",False),("done",False),("error",None),
               ("pptx_bytes",None),("pptx_name","NOR.pptx"),
               ("logs",[]),("steps_done",set()),("active","")]:
     if k not in st.session_state:
         st.session_state[k] = v
- 
- 
+
+
 # ── Build steps (for progress pills) ─────────────────────────────────────────
 STEPS = [
     "Fetching data", "Season matches", "Season stats",
@@ -185,7 +185,7 @@ STEPS = [
     "OBV & xG", "Shot maps", "Defensive activity",
     "Set pieces", "Corners", "HOPS", "Assembling PPTX",
 ]
- 
+
 STEP_TRIGGERS = {
     "step 1":           "Fetching data",
     "fetch_all_season": "Season matches",
@@ -221,14 +221,14 @@ STEP_TRIGGERS = {
     "step 3":           "Assembling PPTX",
     "assembling":       "Assembling PPTX",
 }
- 
+
 def _infer_step(line):
     ll = line.lower()
     for trigger, step in STEP_TRIGGERS.items():
         if trigger in ll:
             return step
     return None
- 
+
 def _line_class(line):
     ll = line.lower()
     if any(x in ll for x in ["error","traceback","warning"]): return "l-err"
@@ -236,12 +236,12 @@ def _line_class(line):
     if any(x in ll for x in ["[fetch]","[cache]","season"]):  return "l-info"
     if any(x in ll for x in ["step","==="]):                   return "l-warn"
     return ""
- 
- 
+
+
 # ── Worker thread ─────────────────────────────────────────────────────────────
 def _worker(cfg, q):
     """Runs generate_nor.build() in a thread; pushes (type, payload) to q."""
- 
+
     class _Capture:
         """Redirect stdout → queue."""
         def write(self, s):
@@ -249,25 +249,25 @@ def _worker(cfg, q):
                 if line.strip():
                     q.put(("log", line))
         def flush(self): pass
- 
+
     old_out = sys.stdout
     sys.stdout = _Capture()
- 
+
     try:
         # Always re-import so globals reset cleanly between runs
         if "generate_nor" in sys.modules:
             del sys.modules["generate_nor"]
- 
+
         here = os.path.dirname(os.path.abspath(__file__))
         if here not in sys.path:
             sys.path.insert(0, here)
- 
+
         import generate_nor as gnr
- 
+
         # Set output dir to a fresh temp folder so runs don't collide
         run_dir = tempfile.mkdtemp(prefix="nor_run_")
         cache_dir = os.path.join(here, "cache")   # shared persistent cache
- 
+
         # Apply all config via the configure() function
         gnr.configure(
             sb_user    = cfg["sb_user"],
@@ -282,10 +282,10 @@ def _worker(cfg, q):
             output_dir = run_dir,
             cache_dir  = cache_dir,
         )
- 
+
         # Run the full pipeline
         out_path = gnr.build()
- 
+
         # Find the PPTX
         if out_path and os.path.exists(out_path):
             target = out_path
@@ -293,19 +293,19 @@ def _worker(cfg, q):
             pptxs = [os.path.join(run_dir, f)
                      for f in os.listdir(run_dir) if f.endswith(".pptx")]
             target = pptxs[0] if pptxs else None
- 
+
         if target:
             with open(target, "rb") as f:
                 q.put(("done", (f.read(), os.path.basename(target))))
         else:
             q.put(("error", "Build finished but no PPTX was found in the output folder."))
- 
+
     except Exception as e:
         q.put(("error", f"{type(e).__name__}: {e}\n\n{traceback.format_exc()}"))
     finally:
         sys.stdout = old_out
- 
- 
+
+
 # ── Trigger run ───────────────────────────────────────────────────────────────
 if run and not st.session_state.running:
     st.session_state.running    = True
@@ -315,7 +315,7 @@ if run and not st.session_state.running:
     st.session_state.logs       = []
     st.session_state.steps_done = set()
     st.session_state.active     = STEPS[0]
- 
+
     cfg = dict(
         sb_user=sb_user, sb_pass=sb_pass,
         opp_team=opp_team, home_team=home_team,
@@ -328,8 +328,8 @@ if run and not st.session_state.running:
     t = threading.Thread(target=_worker, args=(cfg, q), daemon=True)
     t.start()
     st.session_state._t = t
- 
- 
+
+
 # ── Drain queue ───────────────────────────────────────────────────────────────
 if st.session_state.running:
     q = st.session_state.get("_q")
@@ -356,17 +356,17 @@ if st.session_state.running:
                     st.session_state.logs.append(f"ERROR: {payload}")
             except queue.Empty:
                 break
- 
- 
+
+
 # ── Main panel ────────────────────────────────────────────────────────────────
 # Header
 st.markdown(
     f"<h1 style='font-size:1.75rem;font-weight:800;margin:0;color:{C['white']}'>"
     "Next Opposition Report</h1>"
-    f"<p style='color:{C['muted']};font-size:0.85rem;margin:0.25rem 0 1rem'>Automated 21-slide opposition report with StatsBomb data</p>",
+    f"<p style='color:{C['muted']};font-size:0.85rem;margin:0.25rem 0 1rem'>Automated 21-slide scouting report · StatsBomb data</p>",
     unsafe_allow_html=True,
 )
- 
+
 # Progress pills
 pills = ""
 for step in STEPS:
@@ -377,7 +377,7 @@ for step in STEPS:
     else:
         pills += f"<span class='pill'>{step}</span>"
 st.markdown(f"<div class='pills'>{pills}</div>", unsafe_allow_html=True)
- 
+
 # Status banner
 if st.session_state.running:
     st.markdown(
@@ -409,7 +409,7 @@ else:
         "Configure the report in the sidebar, then click <strong style='color:white'>Generate Report</strong>.</div>",
         unsafe_allow_html=True,
     )
- 
+
 # Build log
 if st.session_state.logs:
     st.markdown("<div class='sec'>Build log</div>", unsafe_allow_html=True)
@@ -419,7 +419,7 @@ if st.session_state.logs:
         safe = line.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;")
         rows += f"<div class='{cls}'>{safe}</div>"
     st.markdown(f"<div class='logbox'>{rows}</div>", unsafe_allow_html=True)
- 
+
 # How it works (only when idle and no logs yet)
 if not st.session_state.logs and not st.session_state.running:
     st.markdown("<div class='sec'>How it works</div>", unsafe_allow_html=True)
@@ -439,7 +439,7 @@ if not st.session_state.logs and not st.session_state.running:
                 f"<strong>{title}</strong><br><br>{body}</div>",
                 unsafe_allow_html=True,
             )
- 
+
 # Auto-refresh while running
 if st.session_state.running:
     time.sleep(1.0)
