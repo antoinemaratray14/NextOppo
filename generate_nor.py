@@ -1943,81 +1943,252 @@ def plot_corners_defending(all_match_data):
  
 def plot_hops(pss, all_match_data=None):
     """
-    HOPS bars — one chart per team, from player_season_stats.
- 
-    [LIVE FIX 6] Picks the aerial-duel RATE column in preference order and
-    scales the x-axis to the data. The old version hardcoded xlim(0, 1), so if
-    the loose "hops or aerial in the column name" search landed on a count
-    column (e.g. aerial_wins_90) every bar ran off the axis.
+    Exact script provided — fetches HOPS ratings from /api/v5/lineups for both teams.
+    Falls back to PSS if API call fails (e.g. no HOPS in subscription).
+    Returns [opp_path, home_path].
     """
+    import requests as _req
+
     textc   = "#1d1d1d"
     bgcolor = "white"
- 
-    PREFER = ["player_season_hops_ratio", "player_season_hops",
-              "player_season_aerial_ratio", "player_season_aerial_win_ratio",
-              "hops_ratio", "hops"]
- 
-    def _pick_col(df):
-        for c in PREFER:
-            if c in df.columns and df[c].notna().any():
-                return c, True
-        for c in df.columns:
-            lc = c.lower()
-            if ("hops" in lc or "aerial" in lc) and df[c].notna().any():
-                is_rate = ("ratio" in lc or "pct" in lc or "percent" in lc
-                           or lc.endswith("hops"))
-                return c, is_rate
-        return None, False
- 
-    def _get(team_name):
+
+    # ── fetch from lineups API ────────────────────────────────────────────────
+    def get_team_hops(team_name):
+        """Exact function from provided script — uses latest available match."""
+        try:
+            # Find latest available match for this team
+            all_m_df = None
+            if all_match_data:
+                rows = []
+                for md in all_match_data:
+                    rows.append({
+                        "match_id":    md["match_id"],
+                        "home_team":   md.get("home_team",""),
+                        "away_team":   md.get("away_team",""),
+                        "match_date":  md.get("match_date",""),
+                        "match_status": md.get("match_status","available"),
+                    })
+                all_m_df = pd.DataFrame(rows)
+
+            if all_m_df is not None and not all_m_df.empty:
+                team_matches = all_m_df[
+                    (all_m_df["home_team"]==team_name) |
+                    (all_m_df["away_team"]==team_name)
+                ]
+                # Filter to available matches if status column is populated
+                if "match_status" in team_matches.columns and team_matches["match_status"].notna().any():
+                    avail = team_matches[team_matches["match_status"]=="available"]
+                    if not avail.empty:
+                        team_matches = avail
+                if team_matches.empty:
+                    print(f"  HOPS: no matches found for {team_name}")
+                    return pd.DataFrame()
+                # Sort by date if available, else take last
+                if "match_date" in team_matches.columns and team_matches["match_date"].notna().any():
+                    team_matches = team_matches.sort_values("match_date")
+                latest_match_id = int(team_matches.iloc[-1]["match_id"])
+            else:
+                print(f"  HOPS: no match data available")
+                return pd.DataFrame()
+
+            url      = f"https://data.statsbomb.com/api/v5/lineups/{latest_match_id}"
+            response = _req.get(url, auth=(SB_USER, SB_PASS), timeout=20)
+            response.raise_for_status()
+            data     = response.json()
+
+            team_data = next((t for t in data if t["team_name"]==team_name), None)
+            if not team_data:
+                print(f"  HOPS: team {team_name!r} not found in lineup for match {latest_match_id}")
+                return pd.DataFrame()
+
+            rows = []
+            for player in team_data["lineup"]:
+                hops_rating = None
+                skills = player.get("skills")
+                if skills and "HOPS" in skills:
+                    hops_rating = skills["HOPS"]["rating"]
+                if hops_rating is not None:
+                    rows.append({
+                        "player_id":   player["player_id"],
+                        "player_name": player["player_name"],
+                        "HOPS":        hops_rating,
+                    })
+            if not rows:
+                print(f"  HOPS: no HOPS ratings in lineup for {team_name} (may not be in subscription)")
+                return pd.DataFrame()
+            return pd.DataFrame(rows)
+
+        except Exception as e:
+            print(f"  HOPS fetch error for {team_name}: {e}")
+            return pd.DataFrame()
+
+    # ── PSS fallback ─────────────────────────────────────────────────────────
+    def _pss_fallback(team_name):
+        """Use player_season_stats if lineup API fails."""
         if pss is None or not isinstance(pss, pd.DataFrame) or pss.empty:
-            return pd.DataFrame(), None, False
+            return pd.DataFrame()
         tcol = "team_name" if "team_name" in pss.columns else "team"
         ncol = next((c for c in ["player_name","player"] if c in pss.columns), None)
-        hcol, is_rate = _pick_col(pss)
-        if not hcol or not ncol or tcol not in pss.columns:
-            print(f"  HOPS: no usable column (name={ncol}, metric={hcol})")
-            return pd.DataFrame(), None, False
-        df = pss.loc[pss[tcol]==team_name, [ncol, hcol]].dropna().copy()
-        df.columns = ["player_name", "HOPS"]
-        return df.sort_values("HOPS", ascending=True), hcol, is_rate
- 
-    def _draw(team_name, color, fname):
-        df, hcol, is_rate = _get(team_name)
+        hcol = next((c for c in pss.columns
+                     if "hops" in c.lower() or "aerial" in c.lower()), None)
+        if not all([tcol in pss.columns, ncol, hcol]):
+            return pd.DataFrame()
+        df = pss[pss[tcol]==team_name][[ncol,hcol]].dropna().copy()
+        df.columns = ["player_name","HOPS"]
+        return df
+
+    # ── draw — exact provided script ─────────────────────────────────────────
+    def plot_bars(ax, data, team_name, team_color, team_textc, mirror):
+        if mirror:   # team1: bars go left
+            data = data.sort_values("HOPS", ascending=True).copy()
+            data["HOPS_plot"] = data["HOPS"] * -1
+            v_pos  = -0.1
+            y_label = -0.35
+            multiplier = -1
+        else:        # team2: bars go right
+            data = data.sort_values("HOPS", ascending=False).copy()
+            data["HOPS_plot"] = data["HOPS"]
+            v_pos  = 0.1
+            y_label = 1.35
+            multiplier = 1
+
+        y_pos = np.arange(len(data))
+        ax.barh(y_pos, data["HOPS_plot"], color=team_color, lw=5)
+        ax.set_yticks(y_pos)
+        ax.set_yticklabels(data["player_name"], color=textc, size=22)
+        ax.set_ylabel(ylabel=team_name, size=36)
+        ax.yaxis.set_label_coords(y_label, 0.5)
+        for spine in ["right","top","left","bottom"]:
+            ax.spines[spine].set_visible(False)
+        ax.tick_params(bottom=False, top=False, labelbottom=False)
+        for i, v in enumerate(data["HOPS"]):
+            ax.text(v_pos, i-0.15,
+                    str(round(float(v),2)*multiplier),
+                    color=team_textc, fontsize=22,
+                    ha="center", fontweight="bold")
+
+    # Fetch
+    team1_data = get_team_hops(OPP_TEAM)
+    team2_data = get_team_hops(HOME_TEAM)
+
+    # PSS fallback for either team that failed
+    if team1_data.empty: team1_data = _pss_fallback(OPP_TEAM)
+    if team2_data.empty: team2_data = _pss_fallback(HOME_TEAM)
+
+    if team1_data.empty and team2_data.empty:
+        print("  HOPS: no data for either team")
+        return []
+
+    # Pad missing side
+    if team1_data.empty: team1_data = pd.DataFrame({"player_name":["(no data)"],"HOPS":[0.0]})
+    if team2_data.empty: team2_data = pd.DataFrame({"player_name":["(no data)"],"HOPS":[0.0]})
+
+    # Plot — exact figsize and layout from provided script
+    fig = plt.figure(figsize=(30, 16), constrained_layout=True)
+    fig.patch.set_facecolor(bgcolor)
+    ax1 = fig.add_subplot(111)
+    ax2 = ax1.twinx()
+
+    plot_bars(ax1, team1_data, OPP_TEAM,  OPP_COLOR,  "#D9D9D9", mirror=True)
+    plot_bars(ax2, team2_data, HOME_TEAM, HOME_COLOR, "white",   mirror=False)
+
+    # Sync axes
+    xlim = max(
+        team1_data["HOPS"].max() if not team1_data.empty else 1.0,
+        team2_data["HOPS"].max() if not team2_data.empty else 1.0,
+    ) * 1.2
+    ax1.set_xlim(-xlim, xlim*0.1)
+    ax2.set_xlim(-xlim*0.1, xlim)
+
+    fig.text(s=f"Where can {HOME_TEAM} create mismatches against {OPP_TEAM}?",
+             x=0.02, y=1.075, fontsize=50, color=textc)
+    fig.text(s="Players listed based on squad list from most recent fixture.",
+             x=0.02, y=1.03, fontsize=32, color=textc)
+
+    return [_save_white(fig, "hops.png")]
+
+
+
+def plot_defensive_responsibility(pss):
+    """
+    Defensive Responsibility visualisation — lollipop chart for both teams.
+    Uses player_season_obv_conceded_responsibility_weighted_90 (DefR OBV) from PSS.
+    Shows OPP_TEAM and HOME_TEAM side by side.
+    """
+    if pss is None or not isinstance(pss, pd.DataFrame) or pss.empty:
+        print("  DefR: no PSS data")
+        return ""
+
+    textc   = "#1d1d1d"
+    bgcolor = "white"
+
+    DEFR_CANDIDATES = [
+        "player_season_obv_conceded_responsibility_weighted_90",
+        "player_season_obv_conceded_responsibility_90",
+        "player_season_defr_obv_90",
+        "player_season_defensive_obv_90",
+    ]
+
+    tcol = "team_name" if "team_name" in pss.columns else "team"
+    ncol = next((c for c in ["player_name","player"] if c in pss.columns), None)
+    dcol = next((c for c in DEFR_CANDIDATES if c in pss.columns), None)
+
+    if not dcol or not ncol:
+        like = [c for c in pss.columns if "concede" in c.lower() or "defr" in c.lower() or "resp" in c.lower()]
+        print(f"  DefR: no column found. Candidates with 'concede/defr/resp': {like or list(pss.columns[:10])}")
+        return ""
+
+    def _get_team(team_name):
+        df = pss[pss[tcol]==team_name][[ncol, dcol]].dropna().copy()
+        df.columns = ["player_name", "DefR"]
+        # More negative = worse (conceded more OBV); sort ascending so worst at bottom
+        return df.sort_values("DefR", ascending=True)
+
+    opp_df  = _get_team(OPP_TEAM)
+    home_df = _get_team(HOME_TEAM)
+
+    if opp_df.empty and home_df.empty:
+        print("  DefR: no data for either team")
+        return ""
+
+    # One figure, two subplots side by side
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(22, max(8, max(len(opp_df), len(home_df)) * 0.45)))
+    fig.patch.set_facecolor(bgcolor)
+
+    def _lollipop(ax, df, team_name, color):
         if df.empty:
-            print(f"  HOPS: no data for {team_name} — season stats may not be "
-                  f"populated yet for an ongoing season")
-            return ""
-        fig, ax = plt.subplots(figsize=(10, max(8, len(df) * 0.7)))
-        fig.patch.set_facecolor(bgcolor)
+            ax.axis("off")
+            ax.set_title(f"{team_name} (no data)", fontsize=13, color=textc)
+            return
+        y_pos = np.arange(len(df))
+        # Lollipop: horizontal line from 0 to value, dot at end
+        ax.hlines(y=y_pos, xmin=0, xmax=df["DefR"], color=color, alpha=0.6, linewidth=2.5)
+        ax.scatter(df["DefR"], y_pos, color=color, s=80, zorder=3)
+        # Value labels
+        for i, v in enumerate(df["DefR"]):
+            ha = "left" if v >= 0 else "right"
+            offset = 0.005 if v >= 0 else -0.005
+            ax.text(v + offset, i, f"{v:.2f}", va="center", ha=ha,
+                    fontsize=9, color=textc)
+        ax.set_yticks(y_pos)
+        ax.set_yticklabels(df["player_name"], fontsize=10, color=textc)
+        ax.axvline(0, color="#AAAAAA", lw=1, ls="--")
+        ax.set_title(team_name, fontsize=13, color=color, fontweight="bold", pad=10)
+        ax.set_xlabel("Defensive OBV Conceded / 90  (more negative = more responsible for goals conceded)",
+                      fontsize=9, color="#666666")
+        for sp in ["right","top"]: ax.spines[sp].set_visible(False)
+        ax.tick_params(bottom=True, labelbottom=True)
         ax.set_facecolor(bgcolor)
-        y = np.arange(len(df))
-        ax.barh(y, df["HOPS"], color=color, height=0.6)
-        ax.set_yticks(y)
-        ax.set_yticklabels(df["player_name"], color=textc, fontsize=11)
-        for i, v in enumerate(df["HOPS"]):
-            ax.text(float(v)/2, i, f"{float(v):.2f}",
-                    color="white", fontsize=10, ha="center", va="center",
-                    fontweight="bold")
-        ax.set_title(team_name, fontsize=14, color=textc, fontweight="bold", pad=10)
-        ax.set_xlabel(hcol.replace("player_season_","").replace("_"," ").upper(),
-                      fontsize=10, color=textc)
-        top = float(df["HOPS"].max())
-        ax.set_xlim(0, max(1.0, top*1.15) if is_rate else top*1.15)
-        if is_rate:
-            ax.axvline(0.6, color="#AAAAAA", lw=1, ls="--")
-            ax.text(0.61, -0.6, "HOPS > 0.6", color="#AAAAAA", fontsize=9)
-        for sp in ["right","top","left","bottom"]:
-            ax.spines[sp].set_visible(False)
-        ax.tick_params(bottom=False, labelbottom=True)
-        plt.tight_layout(pad=0.5)
-        return _save_white(fig, fname)
- 
-    p1 = _draw(OPP_TEAM,  OPP_COLOR,  "hops_opp.png")
-    p2 = _draw(HOME_TEAM, HOME_COLOR, "hops_home.png")
-    return [p for p in [p1, p2] if p]
- 
- 
+
+    _lollipop(ax1, opp_df,  OPP_TEAM,  OPP_COLOR)
+    _lollipop(ax2, home_df, HOME_TEAM, HOME_COLOR)
+
+    fig.suptitle("Defensive Responsibility (OBV Conceded per 90)",
+                 fontsize=15, fontweight="bold", color=textc, y=1.01)
+    plt.tight_layout(pad=0.8)
+    return _save_white(fig, "defensive_responsibility.png")
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # SECTION 8 — PPTX UTILITIES
 # ══════════════════════════════════════════════════════════════════════════════
@@ -2483,15 +2654,28 @@ def slide_corners_def(prs, paths):
                  "Back post threat","First contact winners","Exploit recommendation"])
     _footer(s)
  
+def slide_defensive_responsibility(prs, path):
+    s = _new_slide(prs)
+    _title(s, "Defensive Responsibility")
+    _place_full_pitch(s, path, top=0.72)
+    _annotation_panel(s,
+        header_lines=[("Defensive OBV Conceded / 90", 10, True, C_BLACK),
+                      ("Negative = player responsible for goals conceded", 7, False, C_GREY)],
+        bullets=["Biggest defensive liability","Aerial vulnerability",
+                 "Pressing weakness","Positional exposure","Exploit recommendation"])
+    _footer(s)
+
+
 def slide_hops(prs, hops_paths):
     s = _new_slide(prs)
     _title(s, "Heading – HOPS Rating")
-    # HOPS charts are portrait — place with correct aspect
-    _place_portraits(s,
-        [hops_paths[0] if len(hops_paths) > 0 else "",
-         hops_paths[1] if len(hops_paths) > 1 else ""],
-        [OPP_TEAM, HOME_TEAM],
-        top=0.72)
+    # plot_hops now returns one wide back-to-back figure
+    if len(hops_paths) == 1:
+        _place_full_pitch(s, hops_paths[0], top=0.72)
+    elif len(hops_paths) >= 2:
+        _place_portraits(s,
+            [hops_paths[0], hops_paths[1]],
+            [OPP_TEAM, HOME_TEAM], top=0.72)
     _annotation_panel(s,
         header_lines=[("StatsBomb HOPS Rating", 10, True, C_BLACK),
                       ("Probability of winning aerial duels (0–1)", 7, False, C_GREY)],
@@ -2571,7 +2755,8 @@ def build():
     ti_path    = plot_throw_ins(all_matches)
     ca_path    = plot_corners_attacking(all_season_matches)
     cd_path    = plot_corners_defending(all_season_matches)
-    hops_paths = plot_hops(pss, all_matches)
+    hops_paths  = plot_hops(pss, all_matches)
+    defr_path   = plot_defensive_responsibility(pss)
  
     # ── 3. Assemble PPTX ──────────────────────────────────────
     print("\n" + "="*55)
@@ -2607,6 +2792,7 @@ def build():
     slide_corners_att(prs, ca_path if isinstance(ca_path, list) else [ca_path,"","",""])
     slide_corners_def(prs, cd_path if isinstance(cd_path, list) else [cd_path,"","",""])
     slide_hops(prs, hops_paths)
+    if defr_path: slide_defensive_responsibility(prs, defr_path)
  
     out = os.path.join(OUTPUT_DIR, f"NOR_{OPP_TEAM.replace(' ','_')}.pptx")
     prs.save(out)
