@@ -49,16 +49,16 @@ _ensure_deps()
 SB_USER     = "abc@mail.com"
 SB_PASS     = "123"
 
-OPP_TEAM    = "Trabzonspor"          # opposition team (exact StatsBomb spelling)
-HOME_TEAM   = "Ferencvaros"            # your team
+OPP_TEAM    = "Arsenal"          # opposition team (exact StatsBomb spelling)
+HOME_TEAM   = "Liverpool"            # your team
 
 # ── COMPETITIONS ─────────────────────────────────────────────────────────────
 # List every competition/season you want in the report.
 # The FIRST entry is treated as the PRIMARY competition — it is used for the
 # style radar percentile pool and for the "league" labelling on slides.
 COMPETITIONS = [
-    {"comp_id": 1892,  "season_id": 351},   # domestic league   ← PRIMARY
-    {"comp_id": 85, "season_id": 351},   # European competition
+    {"comp_id": 2,  "season_id": 351},   # domestic league   ← PRIMARY
+    {"comp_id": 16, "season_id": 351},   # European competition
 ]
 
 # Optional: restrict the *season-wide* sample (corners, key passes) to a subset
