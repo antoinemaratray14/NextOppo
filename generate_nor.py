@@ -2038,154 +2038,220 @@ def plot_hops(pss, all_match_data=None):
         return df
 
     # ── draw — exact provided script ─────────────────────────────────────────
-    def plot_bars(ax, data, team_name, team_color, team_textc, mirror):
-        if mirror:   # team1: bars go left
-            data = data.sort_values("HOPS", ascending=True).copy()
-            data["HOPS_plot"] = data["HOPS"] * -1
-            v_pos  = -0.1
-            y_label = -0.35
-            multiplier = -1
-        else:        # team2: bars go right
-            data = data.sort_values("HOPS", ascending=False).copy()
-            data["HOPS_plot"] = data["HOPS"]
-            v_pos  = 0.1
-            y_label = 1.35
-            multiplier = 1
-
+    # ── draw one team's bar chart ─────────────────────────────────────────────
+    def draw_team(ax, data, team_name, team_color):
+        data = data.sort_values("HOPS", ascending=True).copy()
         y_pos = np.arange(len(data))
-        ax.barh(y_pos, data["HOPS_plot"], color=team_color, lw=5)
+        bars = ax.barh(y_pos, data["HOPS"], color=team_color, height=0.65)
         ax.set_yticks(y_pos)
-        ax.set_yticklabels(data["player_name"], color=textc, size=22)
-        ax.set_ylabel(ylabel=team_name, size=36)
-        ax.yaxis.set_label_coords(y_label, 0.5)
-        for spine in ["right","top","left","bottom"]:
-            ax.spines[spine].set_visible(False)
-        ax.tick_params(bottom=False, top=False, labelbottom=False)
+        ax.set_yticklabels(data["player_name"], color=textc, fontsize=14)
+        ax.set_title(team_name, fontsize=20, color=team_color,
+                     fontweight="bold", pad=12)
+        # Value labels inside bars
         for i, v in enumerate(data["HOPS"]):
-            ax.text(v_pos, i-0.15,
-                    str(round(float(v),2)*multiplier),
-                    color=team_textc, fontsize=22,
-                    ha="center", fontweight="bold")
+            fv = float(v)
+            label_x = fv / 2
+            ax.text(label_x, i, f"{fv:.2f}",
+                    color="white", fontsize=12,
+                    ha="center", va="center", fontweight="bold")
+        ax.set_xlabel("HOPS Rating", fontsize=12, color="#666666")
+        ax.set_xlim(0, max(float(data["HOPS"].max()) * 1.15, 1.0))
+        ax.axvline(0.6, color="#CCCCCC", lw=1, ls="--", zorder=0)
+        ax.text(0.62, -0.7, "0.6", color="#AAAAAA", fontsize=10)
+        for sp in ["right","top","left","bottom"]:
+            ax.spines[sp].set_visible(False)
+        ax.tick_params(bottom=False, labelbottom=True)
+        ax.set_facecolor(bgcolor)
 
-    # Fetch
+    # ── fetch ─────────────────────────────────────────────────────────────────
     team1_data = get_team_hops(OPP_TEAM)
     team2_data = get_team_hops(HOME_TEAM)
 
-    # PSS fallback for either team that failed
     if team1_data.empty: team1_data = _pss_fallback(OPP_TEAM)
     if team2_data.empty: team2_data = _pss_fallback(HOME_TEAM)
 
     if team1_data.empty and team2_data.empty:
-        print("  HOPS: no data for either team")
-        return []
+        print("  HOPS: no data for either team"); return []
 
-    # Pad missing side
     if team1_data.empty: team1_data = pd.DataFrame({"player_name":["(no data)"],"HOPS":[0.0]})
     if team2_data.empty: team2_data = pd.DataFrame({"player_name":["(no data)"],"HOPS":[0.0]})
 
-    # Plot — exact figsize and layout from provided script
-    fig = plt.figure(figsize=(30, 16), constrained_layout=True)
+    # ── two independent subplots side by side — no twinx ─────────────────────
+    n_rows = max(len(team1_data), len(team2_data))
+    fig, (ax1, ax2) = plt.subplots(1, 2,
+                                    figsize=(28, max(10, n_rows * 0.55)),
+                                    facecolor=bgcolor)
     fig.patch.set_facecolor(bgcolor)
-    ax1 = fig.add_subplot(111)
-    ax2 = ax1.twinx()
 
-    plot_bars(ax1, team1_data, OPP_TEAM,  OPP_COLOR,  "#D9D9D9", mirror=True)
-    plot_bars(ax2, team2_data, HOME_TEAM, HOME_COLOR, "white",   mirror=False)
+    draw_team(ax1, team1_data, OPP_TEAM,  OPP_COLOR)
+    draw_team(ax2, team2_data, HOME_TEAM, HOME_COLOR)
 
-    # Sync axes
-    xlim = max(
-        team1_data["HOPS"].max() if not team1_data.empty else 1.0,
-        team2_data["HOPS"].max() if not team2_data.empty else 1.0,
-    ) * 1.2
-    ax1.set_xlim(-xlim, xlim*0.1)
-    ax2.set_xlim(-xlim*0.1, xlim)
+    fig.suptitle(
+        f"Where can {HOME_TEAM} create mismatches against {OPP_TEAM}?",
+        x=0.5, y=1.02, fontsize=24, color=textc, ha="center"
+    )
+    fig.text(0.5, 0.99,
+             "Players listed based on squad list from most recent fixture.",
+             ha="center", fontsize=14, color="#666666")
 
-    fig.text(s=f"Where can {HOME_TEAM} create mismatches against {OPP_TEAM}?",
-             x=0.02, y=1.075, fontsize=50, color=textc)
-    fig.text(s="Players listed based on squad list from most recent fixture.",
-             x=0.02, y=1.03, fontsize=32, color=textc)
-
+    plt.tight_layout(pad=1.0)
     return [_save_white(fig, "hops.png")]
 
 
 
 def plot_defensive_responsibility(pss):
     """
-    Defensive Responsibility visualisation — lollipop chart for both teams.
-    Uses player_season_obv_conceded_responsibility_weighted_90 (DefR OBV) from PSS.
-    Shows OPP_TEAM and HOME_TEAM side by side.
+    Defender Vulnerability chart matching the reference image:
+    - One panel per team (OPP_TEAM and HOME_TEAM side by side)
+    - Each player shown as two dots on a 0-100 percentile scale:
+        RED dot  = open-play vulnerability (DefR OBV conceded, weighted /90)
+        NAVY dot = aerial vulnerability    (player_season_predicted_headers_90 / HOPS)
+    - x-axis 0-100 (percentile rank within competition)
+    - Players sorted by minutes played descending (or by open-play vulnerability)
+    - Shaded row background for alternating rows
     """
     if pss is None or not isinstance(pss, pd.DataFrame) or pss.empty:
-        print("  DefR: no PSS data")
-        return ""
+        print("  DefR: no PSS data"); return ""
 
     textc   = "#1d1d1d"
     bgcolor = "white"
+    RED     = "#9e2a2b"    # open-play vulnerability
+    NAVY    = "#1A1B35"    # aerial vulnerability
 
-    DEFR_CANDIDATES = [
+    # Column candidates
+    tcol = "team_name" if "team_name" in pss.columns else "team"
+    ncol = next((c for c in ["player_name","player"] if c in pss.columns), None)
+
+    DEFR_COLS = [
         "player_season_obv_conceded_responsibility_weighted_90",
         "player_season_obv_conceded_responsibility_90",
         "player_season_defr_obv_90",
-        "player_season_defensive_obv_90",
     ]
+    HOPS_COLS = [
+        "player_season_predicted_headers_90",
+        "player_season_hops",
+        "player_season_aerial_win_pct",
+    ]
+    MINS_COLS = ["player_season_minutes", "player_season_minutes_played", "minutes"]
 
-    tcol = "team_name" if "team_name" in pss.columns else "team"
-    ncol = next((c for c in ["player_name","player"] if c in pss.columns), None)
-    dcol = next((c for c in DEFR_CANDIDATES if c in pss.columns), None)
+    dcol = next((c for c in DEFR_COLS if c in pss.columns), None)
+    hcol = next((c for c in HOPS_COLS if c in pss.columns), None)
+    mcol = next((c for c in MINS_COLS if c in pss.columns), None)
 
-    if not dcol or not ncol:
-        like = [c for c in pss.columns if "concede" in c.lower() or "defr" in c.lower() or "resp" in c.lower()]
-        print(f"  DefR: no column found. Candidates with 'concede/defr/resp': {like or list(pss.columns[:10])}")
+    if not dcol and not hcol:
+        avail = [c for c in pss.columns if any(k in c.lower()
+                 for k in ["concede","defr","hops","aerial","header","resp"])]
+        print(f"  DefR: no matching columns. Available: {avail or list(pss.columns[:10])}")
         return ""
 
+    # ── percentile rank across ALL players in the competition ─────────────────
+    def _pctrank(series):
+        """Rank series 0-100 where higher = more vulnerable / worse."""
+        return series.rank(pct=True, ascending=True) * 100
+
+    pss2 = pss.copy()
+    if dcol:
+        # DefR: more negative = more responsible for goals → invert for "vulnerability"
+        pss2["_defr_pct"] = _pctrank(-pss2[dcol].fillna(pss2[dcol].median()))
+    if hcol:
+        # HOPS / predicted headers: higher = more aerial duels faced → more vulnerable
+        pss2["_hops_pct"] = _pctrank(pss2[hcol].fillna(pss2[hcol].median()))
+
     def _get_team(team_name):
-        df = pss[pss[tcol]==team_name][[ncol, dcol]].dropna().copy()
-        df.columns = ["player_name", "DefR"]
-        # More negative = worse (conceded more OBV); sort ascending so worst at bottom
-        return df.sort_values("DefR", ascending=True)
+        df = pss2[pss2[tcol] == team_name].copy()
+        if df.empty: return df
+        # Sort by minutes desc if available, else by open-play vulnerability
+        if mcol and mcol in df.columns:
+            df = df.sort_values(mcol, ascending=False)
+        elif dcol:
+            df = df.sort_values("_defr_pct", ascending=True)
+        return df.head(20)   # cap at 20 players (top by minutes)
 
     opp_df  = _get_team(OPP_TEAM)
     home_df = _get_team(HOME_TEAM)
 
     if opp_df.empty and home_df.empty:
-        print("  DefR: no data for either team")
-        return ""
+        print("  DefR: no data for either team"); return ""
 
-    # One figure, two subplots side by side
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(22, max(8, max(len(opp_df), len(home_df)) * 0.45)))
-    fig.patch.set_facecolor(bgcolor)
-
-    def _lollipop(ax, df, team_name, color):
+    # ── draw one team panel ───────────────────────────────────────────────────
+    def _draw_panel(ax, df, team_name, team_color):
         if df.empty:
             ax.axis("off")
-            ax.set_title(f"{team_name} (no data)", fontsize=13, color=textc)
+            ax.set_title(f"{team_name} (no data)", fontsize=12, color=textc)
             return
-        y_pos = np.arange(len(df))
-        # Lollipop: horizontal line from 0 to value, dot at end
-        ax.hlines(y=y_pos, xmin=0, xmax=df["DefR"], color=color, alpha=0.6, linewidth=2.5)
-        ax.scatter(df["DefR"], y_pos, color=color, s=80, zorder=3)
-        # Value labels
-        for i, v in enumerate(df["DefR"]):
-            ha = "left" if v >= 0 else "right"
-            offset = 0.005 if v >= 0 else -0.005
-            ax.text(v + offset, i, f"{v:.2f}", va="center", ha=ha,
-                    fontsize=9, color=textc)
+
+        names  = df[ncol].tolist()
+        n      = len(names)
+        y_pos  = np.arange(n)
+
+        # Alternating row shading
+        for i in range(n):
+            if i % 2 == 0:
+                ax.axhspan(i - 0.5, i + 0.5, color="#F5F5F5", zorder=0)
+
+        # Horizontal guideline at 50th percentile
+        ax.axvline(50, color="#DDDDDD", lw=1, ls="--", zorder=1)
+
+        # Plot each metric as a dot + line from name to dot
+        if dcol and "_defr_pct" in df.columns:
+            vals = df["_defr_pct"].values
+            ax.hlines(y_pos, 0, vals, color=RED, alpha=0.35, linewidth=1.2, zorder=2)
+            ax.scatter(vals, y_pos, color=RED, s=70, zorder=4, label="Open-play vulnerability")
+            for i, v in enumerate(vals):
+                ax.text(v + 1.5, i, f"{v:.0f}", va="center", fontsize=8,
+                        color=RED, fontweight="bold")
+
+        if hcol and "_hops_pct" in df.columns:
+            vals2 = df["_hops_pct"].values
+            ax.hlines(y_pos, 0, vals2, color=NAVY, alpha=0.35, linewidth=1.2, zorder=2)
+            ax.scatter(vals2, y_pos, color=NAVY, s=70, zorder=4,
+                       label="Aerial vulnerability")
+            for i, v in enumerate(vals2):
+                ax.text(v + 1.5, i, f"{v:.0f}", va="center", fontsize=8,
+                        color=NAVY, fontweight="bold")
+
         ax.set_yticks(y_pos)
-        ax.set_yticklabels(df["player_name"], fontsize=10, color=textc)
-        ax.axvline(0, color="#AAAAAA", lw=1, ls="--")
-        ax.set_title(team_name, fontsize=13, color=color, fontweight="bold", pad=10)
-        ax.set_xlabel("Defensive OBV Conceded / 90  (more negative = more responsible for goals conceded)",
-                      fontsize=9, color="#666666")
-        for sp in ["right","top"]: ax.spines[sp].set_visible(False)
+        ax.set_yticklabels(names, fontsize=10, color=textc)
+        ax.set_xlim(-2, 115)
+        ax.set_xlabel("Percentile rank (higher = more vulnerable)", fontsize=9, color="#666666")
+        ax.set_title(team_name, fontsize=14, color=team_color,
+                     fontweight="bold", pad=10)
+        ax.set_xticks([0, 25, 50, 75, 100])
         ax.tick_params(bottom=True, labelbottom=True)
+        for sp in ["right","top","left"]: ax.spines[sp].set_visible(False)
+        ax.spines["bottom"].set_color("#CCCCCC")
         ax.set_facecolor(bgcolor)
 
-    _lollipop(ax1, opp_df,  OPP_TEAM,  OPP_COLOR)
-    _lollipop(ax2, home_df, HOME_TEAM, HOME_COLOR)
+    n_rows = max(len(opp_df), len(home_df), 1)
+    fig, (ax1, ax2) = plt.subplots(
+        1, 2,
+        figsize=(24, max(8, n_rows * 0.5 + 2)),
+        facecolor=bgcolor
+    )
 
-    fig.suptitle("Defensive Responsibility (OBV Conceded per 90)",
-                 fontsize=15, fontweight="bold", color=textc, y=1.01)
-    plt.tight_layout(pad=0.8)
+    _draw_panel(ax1, opp_df,  OPP_TEAM,  OPP_COLOR)
+    _draw_panel(ax2, home_df, HOME_TEAM, HOME_COLOR)
+
+    # Legend
+    from matplotlib.lines import Line2D
+    legend_els = []
+    if dcol: legend_els.append(
+        Line2D([0],[0], marker="o", color="w", markerfacecolor=RED,
+               markersize=10, label="Open-play vulnerability  (OBV conceded, DefR weighted /90)"))
+    if hcol: legend_els.append(
+        Line2D([0],[0], marker="o", color="w", markerfacecolor=NAVY,
+               markersize=10, label="Aerial vulnerability  (Predicted Headers /90)"))
+    if legend_els:
+        fig.legend(handles=legend_els, loc="upper center",
+                   ncol=len(legend_els), fontsize=11,
+                   frameon=False, bbox_to_anchor=(0.5, 1.02))
+
+    fig.suptitle("Defender Vulnerability Map",
+                 fontsize=18, fontweight="bold", color=textc, y=1.06)
+    fig.text(0.5, 1.03, "Further right = more exploitable   |   Navy dot size = aerial duels faced",
+             ha="center", fontsize=11, color="#666666")
+
+    plt.tight_layout(pad=1.2)
     return _save_white(fig, "defensive_responsibility.png")
 
 
@@ -2784,6 +2850,7 @@ def build():
  
     _section_divider(prs, "Out of Possession")
     slide_defensive_activity(prs, def_path)
+    if defr_path: slide_defensive_responsibility(prs, defr_path)
     slide_shots_conceded(prs, opp_shots_conceded)
  
     _section_divider(prs, "Set Pieces")
@@ -2792,7 +2859,6 @@ def build():
     slide_corners_att(prs, ca_path if isinstance(ca_path, list) else [ca_path,"","",""])
     slide_corners_def(prs, cd_path if isinstance(cd_path, list) else [cd_path,"","",""])
     slide_hops(prs, hops_paths)
-    if defr_path: slide_defensive_responsibility(prs, defr_path)
  
     out = os.path.join(OUTPUT_DIR, f"NOR_{OPP_TEAM.replace(' ','_')}.pptx")
     prs.save(out)
